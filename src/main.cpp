@@ -4,6 +4,8 @@
 #include <string>
 #include <stdexcept>
 #include <cmath>
+#include <algorithm>
+#include <vector>
 
 #include <glad/gl.h>
 
@@ -109,10 +111,12 @@ void drawCube(
     GLint colorLoc,
     const glm::vec3& position,
     const glm::vec3& scale,
-    const glm::vec3& color)
+    const glm::vec3& color,
+    float rotationY = 0.0f)
 {
     glm::mat4 model(1.0f);
     model = glm::translate(model, position);
+    model = glm::rotate(model, rotationY, glm::vec3(0.0f, 1.0f, 0.0f));
     model = glm::scale(model, scale);
 
     glUniformMatrix4fv(modelLoc, 1, GL_FALSE, glm::value_ptr(model));
@@ -122,48 +126,276 @@ void drawCube(
     glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_INT, nullptr);
 }
 
-// ------------------------------------------------------------
-// Build a simple car from the same reusable cube mesh
-// The car's length is along the X axis.
-// ------------------------------------------------------------
+// A car is assembled in its local coordinate system. rotationY lets
+// the same model travel along either the X axis or the Z axis.
 void drawCar(
     GLuint VAO,
     GLint modelLoc,
     GLint colorLoc,
     const glm::vec3& position,
-    const glm::vec3& carColor)
+    const glm::vec3& carColor,
+    float rotationY = 0.0f)
 {
-    // Main body
-    drawCube(VAO, modelLoc, colorLoc,
-        position + glm::vec3(0.0f, 0.35f, 0.0f),
-        glm::vec3(2.0f, 0.5f, 1.0f),
-        carColor);
+    const glm::mat4 rotation =
+        glm::rotate(glm::mat4(1.0f), rotationY, glm::vec3(0.0f, 1.0f, 0.0f));
 
-    // Cabin
-    drawCube(VAO, modelLoc, colorLoc,
-        position + glm::vec3(0.0f, 0.85f, 0.0f),
-        glm::vec3(1.0f, 0.6f, 0.85f),
-        glm::vec3(0.55f, 0.80f, 0.95f));
+    auto part = [&](const glm::vec3& localPosition,
+        const glm::vec3& scale,
+        const glm::vec3& color)
+        {
+            const glm::vec3 offset =
+                glm::vec3(rotation * glm::vec4(localPosition, 1.0f));
 
-    // Four wheels
+            drawCube(VAO, modelLoc, colorLoc,
+                position + offset, scale, color, rotationY);
+        };
+
+    part({ 0.0f, 0.35f, 0.0f }, { 2.0f, 0.5f, 1.0f }, carColor);
+    part({ 0.0f, 0.85f, 0.0f }, { 1.0f, 0.6f, 0.85f },
+        { 0.55f, 0.80f, 0.95f });
+
     const glm::vec3 wheelScale(0.4f, 0.4f, 0.2f);
     const glm::vec3 wheelColor(0.06f, 0.06f, 0.07f);
 
-    drawCube(VAO, modelLoc, colorLoc,
-        position + glm::vec3(0.6f, 0.2f, 0.55f),
-        wheelScale, wheelColor);
+    part({ 0.6f, 0.2f, 0.55f }, wheelScale, wheelColor);
+    part({ 0.6f, 0.2f, -0.55f }, wheelScale, wheelColor);
+    part({ -0.6f, 0.2f, 0.55f }, wheelScale, wheelColor);
+    part({ -0.6f, 0.2f, -0.55f }, wheelScale, wheelColor);
+}
 
-    drawCube(VAO, modelLoc, colorLoc,
-        position + glm::vec3(0.6f, 0.2f, -0.55f),
-        wheelScale, wheelColor);
+// Vehicle pose along a smooth right-turn path.
+// The reference path enters from the west (+X direction) and exits north
+// (-Z direction). The path is a quadratic Bezier curve through the junction.
+struct VehiclePose
+{
+    glm::vec3 position;
+    float rotationY;
+};
 
-    drawCube(VAO, modelLoc, colorLoc,
-        position + glm::vec3(-0.6f, 0.2f, 0.55f),
-        wheelScale, wheelColor);
+VehiclePose getEastboundRightTurnPose(float progress)
+{
+    constexpr float entry = -3.35f;
+    constexpr float exit = 3.35f;
+    constexpr float laneOffset = -0.7f;
+    constexpr float exitLane = 0.7f;
 
-    drawCube(VAO, modelLoc, colorLoc,
-        position + glm::vec3(-0.6f, 0.2f, -0.55f),
-        wheelScale, wheelColor);
+    if (progress <= entry)
+        return { { progress, -0.55f, laneOffset }, 0.0f };
+
+    if (progress >= exit)
+    {
+        const float distanceAfterTurn = progress - exit;
+        return { { exitLane, -0.55f, -exit - distanceAfterTurn },
+                1.57079632679f };
+    }
+
+    const glm::vec2 p0(entry, laneOffset);
+    const glm::vec2 p1(2.0f, laneOffset);
+    const glm::vec2 p2(exitLane, -exit);
+
+    const float t = (progress - entry) / (exit - entry);
+    const float oneMinusT = 1.0f - t;
+
+    const glm::vec2 point =
+        oneMinusT * oneMinusT * p0 +
+        2.0f * oneMinusT * t * p1 +
+        t * t * p2;
+
+    // Derivative of the Bezier curve gives the vehicle's heading.
+    const glm::vec2 tangent =
+        2.0f * oneMinusT * (p1 - p0) +
+        2.0f * t * (p2 - p1);
+
+    const float yaw = std::atan2(-tangent.y, tangent.x);
+
+    return { { point.x, -0.55f, point.y }, yaw };
+}
+
+// ------------------------------------------------------------
+// Draw a traffic signal beside the intersection.
+// signalState: 0 = RED, 1 = YELLOW, 2 = GREEN
+// ------------------------------------------------------------
+void drawTrafficLight(
+    GLuint VAO,
+    GLint modelLoc,
+    GLint colorLoc,
+    int signalState,
+    const glm::vec3& basePosition,
+    float rotationY)
+{
+    const glm::vec3 poleColor(0.22f, 0.23f, 0.25f);
+    const glm::vec3 housingColor(0.08f, 0.08f, 0.09f);
+    const glm::vec3 redOn(1.0f, 0.02f, 0.02f);
+    const glm::vec3 yellowOn(1.0f, 0.65f, 0.0f);
+    const glm::vec3 greenOn(0.02f, 0.9f, 0.08f);
+    const glm::vec3 lightOff(0.16f, 0.16f, 0.16f);
+
+    const glm::mat4 rotation =
+        glm::rotate(glm::mat4(1.0f), rotationY, glm::vec3(0.0f, 1.0f, 0.0f));
+
+    auto signalPart = [&](const glm::vec3& localPosition,
+        const glm::vec3& scale,
+        const glm::vec3& color)
+        {
+            const glm::vec3 rotatedOffset =
+                glm::vec3(rotation * glm::vec4(localPosition, 1.0f));
+
+            drawCube(VAO, modelLoc, colorLoc,
+                basePosition + rotatedOffset, scale, color, rotationY);
+        };
+
+    signalPart({ 0.0f, 0.55f, 0.0f },
+        { 0.12f, 1.9f, 0.12f }, poleColor);
+
+    signalPart({ 0.0f, 1.65f, 0.0f },
+        { 0.42f, 1.05f, 0.32f }, housingColor);
+
+    // Put lenses on BOTH sides of the housing. The signal still has one
+    // logical state, but its active colour is visible from either side.
+    // This avoids showing only the dark back of a signal in the 3D view.
+    for (float faceZ : {0.18f, -0.18f})
+    {
+        signalPart({ 0.0f, 1.98f, faceZ },
+            { 0.25f, 0.25f, 0.08f },
+            signalState == 0 ? redOn : lightOff);
+
+        signalPart({ 0.0f, 1.65f, faceZ },
+            { 0.25f, 0.25f, 0.08f },
+            signalState == 1 ? yellowOn : lightOff);
+
+        signalPart({ 0.0f, 1.32f, faceZ },
+            { 0.25f, 0.25f, 0.08f },
+            signalState == 2 ? greenOn : lightOff);
+    }
+}
+
+// Advance a queue of cars along one axis.
+// direction = +1 means increasing coordinates; -1 means decreasing.
+void updateQueue(
+    std::vector<float>& cars,
+    float direction,
+    bool green,
+    float stopLine,
+    float deltaTime,
+    float speed,
+    float minimumGap,
+    float roadLimit)
+{
+    // Cars are stored from front to back. Update the leading car first,
+    // then constrain each following car using the updated position ahead.
+    for (std::size_t i = 0; i < cars.size(); ++i)
+    {
+        const float currentPosition = cars[i];
+        float desiredPosition =
+            currentPosition + direction * speed * deltaTime;
+
+        // stopLine is the vehicle-centre limit, not the painted stripe.
+        // It is offset by half the car length so the front bumper stops
+        // at the painted stop line instead of protruding into the junction.
+        // Red and yellow both prohibit crossing this centre limit.
+        // A car that has already crossed the line must keep clearing
+        // the intersection; it must never be pushed backwards.
+        const bool hasNotCrossedStopLine =
+            direction > 0.0f
+            ? currentPosition <= stopLine
+            : currentPosition >= stopLine;
+
+        if (!green && hasNotCrossedStopLine)
+        {
+            if (direction > 0.0f)
+                desiredPosition = std::min(desiredPosition, stopLine);
+            else
+                desiredPosition = std::max(desiredPosition, stopLine);
+        }
+
+        // Maintain a safe following distance. This is applied to every
+        // car, including the first one only when there is a car ahead.
+        if (i > 0)
+        {
+            const float carAhead = cars[i - 1];
+
+            if (direction > 0.0f)
+                desiredPosition =
+                std::min(desiredPosition, carAhead - minimumGap);
+            else
+                desiredPosition =
+                std::max(desiredPosition, carAhead + minimumGap);
+        }
+
+        // Re-apply the stop-line constraint after following-distance
+        // calculation so a follower cannot cross on red/yellow even
+        // when the car ahead has already entered the intersection.
+        if (!green && hasNotCrossedStopLine)
+        {
+            if (direction > 0.0f)
+                desiredPosition = std::min(desiredPosition, stopLine);
+            else
+                desiredPosition = std::max(desiredPosition, stopLine);
+        }
+
+        cars[i] = desiredPosition;
+    }
+
+    // Recycle only after the leading vehicle has completely travelled
+    // beyond the road segment.
+    const bool hasExited =
+        direction > 0.0f
+        ? cars.front() > roadLimit
+        : cars.front() < -roadLimit;
+
+    if (hasExited)
+    {
+        std::rotate(cars.begin(), cars.begin() + 1, cars.end());
+        cars.back() = -direction * roadLimit;
+    }
+}
+
+// Return true while any vehicle from this road axis still occupies
+// the central conflict area. The car's half-length is included so the
+// next road phase cannot start while a vehicle is still clearing it.
+bool axisIntersectionIsClear(
+    const std::vector<float>& positiveDirectionCars,
+    const std::vector<float>& negativeDirectionCars,
+    float conflictHalfLength)
+{
+    auto queueIsClear = [&](const std::vector<float>& cars)
+        {
+            for (float position : cars)
+            {
+                if (std::abs(position) <= conflictHalfLength)
+                    return false;
+            }
+            return true;
+        };
+
+    return queueIsClear(positiveDirectionCars) &&
+        queueIsClear(negativeDirectionCars);
+}
+
+// Count vehicles waiting in the approach zone before a stop line.
+// This is the demand estimate used by the adaptive traffic controller.
+int countWaitingCars(
+    const std::vector<float>& cars,
+    float direction,
+    float stopLine,
+    float detectionDistance)
+{
+    int count = 0;
+
+    for (float position : cars)
+    {
+        const bool inApproachZone =
+            direction > 0.0f
+            ? (position <= stopLine &&
+                position >= stopLine - detectionDistance)
+            : (position >= stopLine &&
+                position <= stopLine + detectionDistance);
+
+        if (inApproachZone)
+            ++count;
+    }
+
+    return count;
 }
 
 int main()
@@ -319,7 +551,68 @@ int main()
 
     const glm::mat4 view = glm::lookAt(cameraPos, cameraTarget, cameraUp);
 
-    // 11. Main rendering loop
+    // 11. Traffic simulation state
+    // Four independent queues: east, west, north and south.
+    // Each queue stores the coordinate along its direction of travel.
+    std::vector<float> eastboundCars = { -3.5f, -6.5f, -9.5f };
+    std::vector<float> westboundCars = { 3.5f, 6.5f, 9.5f };
+    std::vector<float> northboundCars = { -3.5f, -6.5f, -9.5f };
+    std::vector<float> southboundCars = { 3.5f, 6.5f, 9.5f };
+
+    const std::vector<glm::vec3> eastColors = {
+        { 0.9f, 0.1f, 0.1f },{ 0.95f, 0.55f, 0.08f },{ 0.75f, 0.15f, 0.65f }
+    };
+    const std::vector<glm::vec3> westColors = {
+        { 0.1f, 0.2f, 0.9f },{ 0.1f, 0.7f, 0.8f },{ 0.8f, 0.8f, 0.85f }
+    };
+    const std::vector<glm::vec3> northColors = {
+        { 0.2f, 0.85f, 0.25f },{ 0.95f, 0.85f, 0.15f },{ 0.7f, 0.35f, 0.15f }
+    };
+    const std::vector<glm::vec3> southColors = {
+        { 0.85f, 0.25f, 0.65f },{ 0.25f, 0.8f, 0.75f },{ 0.75f, 0.75f, 0.8f }
+    };
+
+    float previousFrameTime = static_cast<float>(glfwGetTime());
+
+    // Adaptive signal controller.
+    // Each green phase receives time according to the number of waiting cars.
+    // The phase sequence is: horizontal green, horizontal yellow, all-red,
+    // vertical green, vertical yellow, all-red.
+    constexpr float minimumGreenDuration = 5.0f;
+    constexpr float maximumGreenDuration = 14.0f;
+    constexpr float baseGreenDuration = 5.0f;
+    constexpr float secondsPerWaitingVehicle = 1.5f;
+    constexpr float detectionDistance = 8.0f;
+    constexpr float yellowDuration = 2.0f;
+    constexpr float allRedDuration = 1.0f;
+
+    // phase: 0 = horizontal green, 1 = horizontal yellow,
+    //        2 = all-red, 3 = vertical green,
+    //        4 = vertical yellow, 5 = all-red.
+    int phase = 0;
+    float phaseElapsed = 0.0f;
+    float activeGreenDuration = minimumGreenDuration;
+
+    float vehicleSpeed = 2.6f; // 30% faster default speed
+    constexpr float roadLimit = 10.5f;
+    constexpr float minimumGap = 2.8f;
+    constexpr float eastStopLine = -3.35f;
+    constexpr float westStopLine = 3.35f;
+    constexpr float northStopLine = -3.35f;
+    constexpr float southStopLine = 3.35f;
+    constexpr float quarterTurn = 1.57079632679f;
+
+    // Calculate the first horizontal green duration from the initial queue.
+    const int initialHorizontalDemand =
+        countWaitingCars(eastboundCars, +1.0f, eastStopLine, detectionDistance) +
+        countWaitingCars(westboundCars, -1.0f, westStopLine, detectionDistance);
+    activeGreenDuration = std::clamp(
+        baseGreenDuration +
+        secondsPerWaitingVehicle * static_cast<float>(initialHorizontalDemand),
+        minimumGreenDuration,
+        maximumGreenDuration);
+
+    // 12. Main rendering loop
     while (!glfwWindowShouldClose(window))
     {
         glClearColor(0.08f, 0.12f, 0.17f, 1.0f);
@@ -330,6 +623,107 @@ int main()
         int width = 0;
         int height = 0;
         glfwGetFramebufferSize(window, &width, &height);
+
+        // Delta time makes movement independent of frame rate.
+        const float currentFrameTime = static_cast<float>(glfwGetTime());
+        const float deltaTime = currentFrameTime - previousFrameTime;
+        previousFrameTime = currentFrameTime;
+
+        // Optional runtime speed controls: +/= increases speed, - decreases it.
+        static bool increaseKeyWasDown = false;
+        static bool decreaseKeyWasDown = false;
+        const bool increaseKeyDown =
+            glfwGetKey(window, GLFW_KEY_EQUAL) == GLFW_PRESS ||
+            glfwGetKey(window, GLFW_KEY_KP_ADD) == GLFW_PRESS;
+        const bool decreaseKeyDown =
+            glfwGetKey(window, GLFW_KEY_MINUS) == GLFW_PRESS ||
+            glfwGetKey(window, GLFW_KEY_KP_SUBTRACT) == GLFW_PRESS;
+
+        if (increaseKeyDown && !increaseKeyWasDown)
+            vehicleSpeed = std::min(vehicleSpeed + 0.2f, 5.0f);
+        if (decreaseKeyDown && !decreaseKeyWasDown)
+            vehicleSpeed = std::max(vehicleSpeed - 0.2f, 1.0f);
+
+        increaseKeyWasDown = increaseKeyDown;
+        decreaseKeyWasDown = decreaseKeyDown;
+
+        // Estimate demand from cars waiting near each approach's stop line.
+        const int horizontalDemand =
+            countWaitingCars(eastboundCars, +1.0f, eastStopLine, detectionDistance) +
+            countWaitingCars(westboundCars, -1.0f, westStopLine, detectionDistance);
+
+        const int verticalDemand =
+            countWaitingCars(northboundCars, +1.0f, northStopLine, detectionDistance) +
+            countWaitingCars(southboundCars, -1.0f, southStopLine, detectionDistance);
+
+        auto calculateGreenDuration = [&](int waitingVehicles)
+            {
+                const float duration =
+                    baseGreenDuration +
+                    secondsPerWaitingVehicle * static_cast<float>(waitingVehicles);
+
+                return std::clamp(duration,
+                    minimumGreenDuration,
+                    maximumGreenDuration);
+            };
+
+        // Intersection occupancy manager.
+        // A phase may not hand control to the crossing road until every
+        // vehicle from the previous axis has completely cleared the junction.
+        constexpr float conflictHalfLength = 2.25f;
+
+        const bool horizontalIntersectionClear =
+            axisIntersectionIsClear(
+                eastboundCars, westboundCars, conflictHalfLength);
+
+        const bool verticalIntersectionClear =
+            axisIntersectionIsClear(
+                northboundCars, southboundCars, conflictHalfLength);
+
+        phaseElapsed += deltaTime;
+
+        float currentPhaseDuration = 0.0f;
+        if (phase == 0 || phase == 3)
+            currentPhaseDuration = activeGreenDuration;
+        else if (phase == 1 || phase == 4)
+            currentPhaseDuration = yellowDuration;
+        else
+            currentPhaseDuration = allRedDuration;
+
+        bool mayAdvancePhase = phaseElapsed >= currentPhaseDuration;
+
+        // Phase 2 follows horizontal yellow; wait for horizontal vehicles.
+        if (phase == 2 && !horizontalIntersectionClear)
+            mayAdvancePhase = false;
+
+        // Phase 5 follows vertical yellow; wait for vertical vehicles.
+        if (phase == 5 && !verticalIntersectionClear)
+            mayAdvancePhase = false;
+
+        if (mayAdvancePhase)
+        {
+            phaseElapsed = 0.0f;
+            phase = (phase + 1) % 6;
+
+            // Recalculate the green duration whenever a new green phase begins.
+            if (phase == 0)
+                activeGreenDuration = calculateGreenDuration(horizontalDemand);
+            else if (phase == 3)
+                activeGreenDuration = calculateGreenDuration(verticalDemand);
+        }
+
+        // Signal state: 0 = red, 1 = yellow, 2 = green.
+        int horizontalSignal = 0;
+        int verticalSignal = 0;
+
+        if (phase == 0)
+            horizontalSignal = 2;
+        else if (phase == 1)
+            horizontalSignal = 1;
+        else if (phase == 3)
+            verticalSignal = 2;
+        else if (phase == 4)
+            verticalSignal = 1;
 
         if (height == 0)
         {
@@ -403,6 +797,17 @@ int main()
         }
 
 
+        // Stop lines on all four approaches.
+        const glm::vec3 stopLineColor(0.92f, 0.92f, 0.88f);
+        drawCube(VAO, modelLoc, colorLoc, { -2.35f, -0.335f, -0.7f },
+            { 0.10f, 0.025f, 1.05f }, stopLineColor);
+        drawCube(VAO, modelLoc, colorLoc, { 2.35f, -0.335f, 0.7f },
+            { 0.10f, 0.025f, 1.05f }, stopLineColor);
+        drawCube(VAO, modelLoc, colorLoc, { 0.7f, -0.335f, -2.35f },
+            { 1.05f, 0.025f, 0.10f }, stopLineColor);
+        drawCube(VAO, modelLoc, colorLoc, { -0.7f, -0.335f, 2.35f },
+            { 1.05f, 0.025f, 0.10f }, stopLineColor);
+
         // ----------------------------------------------------
         // FOUR BUILDINGS
         // ----------------------------------------------------
@@ -428,52 +833,67 @@ int main()
             glm::vec3(0.55f, 0.38f, 0.75f));
 
         // ----------------------------------------------------
-        // ----------------------------------------------------
-        // TIME-BASED VEHICLE ANIMATION
-        // ----------------------------------------------------
-
-        const float currentTime = static_cast<float>(glfwGetTime());
-
-        const float speed = 2.0f;
-        const float roadStart = -9.0f;
-        const float roadLength = 18.0f;
-
-        // Positive modulo keeps both cars inside [-9, 9),
-        // including after the blue car moves past the negative boundary.
-        const auto wrapPosition = [roadStart, roadLength](float x)
-            {
-                return std::fmod(
-                    std::fmod(x - roadStart, roadLength) + roadLength,
-                    roadLength
-                ) + roadStart;
-            };
-
-        const float redX = wrapPosition(-6.0f + speed * currentTime);
-        const float blueX = wrapPosition(3.0f - speed * currentTime);
-
-        // ----------------------------------------------------
-        // TWO MOVING CARS ON THE HORIZONTAL ROAD
+        // FOUR-DIRECTION TRAFFIC SIMULATION
         // ----------------------------------------------------
 
-        // Lower the cars so their wheels sit on the road surface.
-        drawCar(
-            VAO, modelLoc, colorLoc,
-            glm::vec3(redX, -0.55f, -0.7f),
-            glm::vec3(0.9f, 0.1f, 0.1f)
-        );
+        updateQueue(eastboundCars, +1.0f, horizontalSignal == 2,
+            eastStopLine, deltaTime, vehicleSpeed, minimumGap, roadLimit);
+        updateQueue(westboundCars, -1.0f, horizontalSignal == 2,
+            westStopLine, deltaTime, vehicleSpeed, minimumGap, roadLimit);
+        updateQueue(northboundCars, +1.0f, verticalSignal == 2,
+            northStopLine, deltaTime, vehicleSpeed, minimumGap, roadLimit);
+        updateQueue(southboundCars, -1.0f, verticalSignal == 2,
+            southStopLine, deltaTime, vehicleSpeed, minimumGap, roadLimit);
 
-        drawCar(
-            VAO, modelLoc, colorLoc,
-            glm::vec3(blueX, -0.55f, 0.7f),
-            glm::vec3(0.1f, 0.2f, 0.9f)
-        );
+        // Four clearly assigned signal heads: one per incoming approach.
+        // Each head is placed beside its own stop line and rotated so its
+        // illuminated face points directly toward the approaching vehicles.
+        constexpr float pi = 3.14159265359f;
 
+        // Eastbound: cars travel +X, so this signal faces -X.
+        drawTrafficLight(VAO, modelLoc, colorLoc, horizontalSignal,
+            { -3.85f, 0.0f, -1.75f }, -0.5f * pi);
+
+        // Westbound: cars travel -X, so this signal faces +X.
+        drawTrafficLight(VAO, modelLoc, colorLoc, horizontalSignal,
+            { 3.85f, 0.0f, 1.75f }, 0.5f * pi);
+
+        // Northbound: cars travel +Z, so this signal faces -Z.
+        drawTrafficLight(VAO, modelLoc, colorLoc, verticalSignal,
+            { 1.75f, 0.0f, -3.85f }, pi);
+
+        // Southbound: cars travel -Z, so this signal faces +Z.
+        drawTrafficLight(VAO, modelLoc, colorLoc, verticalSignal,
+            { -1.75f, 0.0f, 3.85f }, 0.0f);
+
+        // Horizontal traffic travels straight through the intersection.
+        // Turning is temporarily disabled until turning vehicles have
+        // reserved exit lanes and conflict-free movement phases.
+        for (std::size_t i = 0; i < eastboundCars.size(); ++i)
+        {
+            drawCar(VAO, modelLoc, colorLoc,
+                { eastboundCars[i], -0.55f, -0.7f }, eastColors[i]);
+
+            drawCar(VAO, modelLoc, colorLoc,
+                { westboundCars[i], -0.55f, 0.7f }, westColors[i]);
+        }
+
+        // Vertical traffic: rotate the same car model by 90 degrees.
+        for (std::size_t i = 0; i < northboundCars.size(); ++i)
+        {
+            drawCar(VAO, modelLoc, colorLoc,
+                { 0.7f, -0.55f, northboundCars[i] },
+                northColors[i], quarterTurn);
+            drawCar(VAO, modelLoc, colorLoc,
+                { -0.7f, -0.55f, southboundCars[i] },
+                southColors[i], quarterTurn);
+        }
 
         glfwSwapBuffers(window);
         glfwPollEvents();
     }
 
-    // 12. Release OpenGL resources
+    // 13. Release OpenGL resources
     glDeleteProgram(shaderProgram);
     glDeleteBuffers(1, &VBO);
     glDeleteBuffers(1, &EBO);
