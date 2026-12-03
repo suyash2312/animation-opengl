@@ -6,31 +6,21 @@ The project brings together traffic simulation, 3D model loading, real-time rend
 
 ## Screenshots
 
-
 ### Main Overview
 <p align="center">
-  <img src="screenshots/main-overview.png" width="85%" alt="Main overview of the Smart Urban Mobility Simulator">
+  <img src="screenshots/main-overview-1.png" width="85%" alt="Main overview 1">
+  <br><br>
+  <img src="screenshots/main-overview-2.png" width="85%" alt="Main overview 2">
 </p>
 
 ### Simulation Views
-<table>
-  <tr>
-    <td align="center">
-      <img src="screenshots/simulation-1.png" width="100%" alt="Traffic simulation view 1">
-    </td>
-    <td align="center">
-      <img src="screenshots/simulation-2.png" width="100%" alt="Traffic simulation view 2">
-    </td>
-  </tr>
-  <tr>
-    <td align="center">
-      <img src="screenshots/simulation-3.png" width="100%" alt="Traffic simulation view 3">
-    </td>
-    <td align="center">
-      <img src="screenshots/simulation-4.png" width="100%" alt="Traffic simulation view 4">
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <img src="screenshots/simulation-1.png" width="85%" alt="Traffic simulation view 1">
+  <br><br>
+  <img src="screenshots/simulation-2.png" width="85%" alt="Traffic simulation view 2">
+  <br><br>
+  <img src="screenshots/simulation-3.png" width="85%" alt="Traffic simulation view 3">
+</p>
 <!-- Add screenshots of the simulator here -->
 
 <!--
