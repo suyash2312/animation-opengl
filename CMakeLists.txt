@@ -5,6 +5,7 @@ project(SmartCityTraffic
     VERSION 1.0
     LANGUAGES C CXX
 )
+
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # C++23 configuration
@@ -16,6 +17,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(OpenGL REQUIRED)
 find_package(glfw3 3.3 REQUIRED)
 find_package(glm CONFIG REQUIRED)
+find_package(assimp CONFIG REQUIRED)
 
 # GLAD library
 add_library(glad STATIC
@@ -29,8 +31,30 @@ target_include_directories(glad PUBLIC
 # Main application
 add_executable(SmartCityTraffic
     src/main.cpp
+    src/VehicleModel.cpp
 )
 
+add_executable(ModelInspector
+    src/model_inspector.cpp
+)
+
+add_executable(ModelViewer
+    src/model_viewer.cpp
+)
+
+target_link_libraries(ModelViewer PRIVATE
+    glad
+    glfw
+    OpenGL::GL
+    glm::glm
+    assimp::assimp
+)
+
+target_link_libraries(ModelInspector PRIVATE
+    assimp::assimp
+)
+
+# Copy shaders beside the executable
 add_custom_command(TARGET SmartCityTraffic POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
     "${CMAKE_SOURCE_DIR}/shaders"
@@ -42,7 +66,8 @@ target_link_libraries(SmartCityTraffic PRIVATE
     glad
     glfw
     OpenGL::GL
-    glm::glm    
+    glm::glm
+    assimp::assimp
 )
 
 # Compiler warnings
