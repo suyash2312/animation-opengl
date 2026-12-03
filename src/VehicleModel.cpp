@@ -1312,7 +1312,7 @@ void VehicleModel::draw(
     const glm::vec3& tint,
     bool nightMode,
     const glm::vec3(&streetLightPositions)[4],
-    const unsigned int(&pointShadowCubemaps)[4],
+    const unsigned int* pointShadowCubemaps,
     float pointShadowFarPlane,
     bool pointShadowsEnabled)
 {
