@@ -26,7 +26,7 @@ The project brings together traffic simulation, 3D model loading, real-time rend
 <!--
 ![Day Mode](screenshots/day-mode.png)
 ![Night Mode](screenshots/night-mode.png)
-![Traffic Simulation](screenshots/traffic-simulation.png)
+![Traffic Simulation](screenshots/traffic-simulation.png
 -->
 
 ## Features
